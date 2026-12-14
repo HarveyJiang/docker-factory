@@ -19,6 +19,7 @@ COPY packages/electron/package.json ./packages/electron/
 COPY packages/vscode/package.json ./packages/vscode/
 COPY packages/mobile/package.json ./packages/mobile/
 COPY packages/sdk/package.json ./packages/sdk/
+COPY packages/account-core/package.json ./packages/account-core/
 
 FROM manifests AS deps
 WORKDIR /app
@@ -83,8 +84,11 @@ RUN bun /tmp/limit-i18n.mjs
 # server 运行时 import @openchamber/sdk, 而 deps 安装用了 --ignore-scripts
 # 导致 root postinstall 未构建它, 需在此先构建出 dist 供 runtime 阶段拷贝
 # sdk 只保留运行时 JS，删掉类型声明
+# account-core 为上游 2026-12 新增 workspace；--ignore-scripts 跳过了 root postinstall 里的 build
 RUN bun run --cwd packages/sdk build \
   && find packages/sdk/dist -name '*.d.ts' -delete
+RUN bun run --cwd packages/account-core build \
+  && find packages/account-core/dist -name '*.d.ts' -delete
 # build:web = build:server(tsc 编译 server+cli 到 packages/web/build) + vite(前端进 dist)
 # 上游 tsconfig.server.json 开了 declaration + sourceMap + inlineSources，
 # build/ 会带 .d.ts 与内嵌完整源码的 .map，运行时不需要，删掉显著减小体积
@@ -203,6 +207,9 @@ COPY --from=builder /app/packages/web/dist ./packages/web/dist
 # server 运行时依赖 @openchamber/sdk (main 指向 dist/index.js), 必须拷 dist
 COPY --from=builder /app/packages/sdk/package.json ./packages/sdk/package.json
 COPY --from=builder /app/packages/sdk/dist ./packages/sdk/dist
+# web/ui 运行时依赖 @openchamber/account-core (workspace:*)
+COPY --from=builder /app/packages/account-core/package.json ./packages/account-core/package.json
+COPY --from=builder /app/packages/account-core/dist ./packages/account-core/dist
 
 EXPOSE 3000
 
