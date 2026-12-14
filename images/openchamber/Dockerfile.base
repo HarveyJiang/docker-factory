@@ -1,0 +1,75 @@
+# syntax=docker/dockerfile:1.6
+# OpenChamber 基础镜像：系统工具链 + Node/gh + 钉死的全局 CLI
+# 仅在工具版本变更时手动构建；App 层 FROM 本镜像，升级代码不重装工具。
+FROM oven/bun:1.4.5
+
+ARG NODE_VERSION=v24.19.0
+ARG OPENCODE_VERSION
+ARG WRANGLER_VERSION
+ARG PNPM_VERSION
+ARG YARN_VERSION
+ARG TYPESCRIPT_VERSION
+
+# 1. 系统包 + Java/Maven/Python（容器内开发）
+# trixie 无 openjdk-17，用 21 LTS headless
+RUN apt-get update && apt-get install -y --no-install-recommends \
+  bash bzip2 build-essential ca-certificates curl git git-lfs jq less \
+  openssh-client pkg-config python3 python3-dev python3-pip python3-requests python3-venv \
+  libssl-dev tzdata unzip wget xz-utils zip zstd \
+  openjdk-21-jdk-headless maven \
+  && java -version && mvn -version \
+  && rm -rf /var/lib/apt/lists/* \
+  && apt-get clean \
+  && rm -rf /var/cache/apt/archives/*.deb \
+  && find /usr/share/locale -mindepth 1 -maxdepth 1 -type d ! -name 'en*' ! -name 'zh*' -exec rm -rf {} + \
+  && rm -rf /usr/share/doc/* /usr/share/man/* /usr/share/info/*
+
+# 2. GitHub CLI
+RUN curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
+    | dd of=/usr/share/keyrings/githubcli-archive-keyring.gpg \
+  && chmod go+r /usr/share/keyrings/githubcli-archive-keyring.gpg \
+  && echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" > /etc/apt/sources.list.d/github-cli.list \
+  && apt-get update && apt-get install -y --no-install-recommends gh \
+  && rm -rf /var/lib/apt/lists/* \
+  && apt-get clean \
+  && rm -rf /var/cache/apt/archives/*.deb
+
+# 3. Node.js（wrangler engines 要求较新；与 bun 并存，供全局 npm CLI）
+RUN node_arch="$(case "$(dpkg --print-architecture)" in amd64) echo x64;; arm64) echo arm64;; esac)" \
+  && curl -fsSL -o /tmp/node.tar.gz "https://nodejs.org/dist/${NODE_VERSION}/node-${NODE_VERSION}-linux-${node_arch}.tar.gz" \
+  && tar -xzf /tmp/node.tar.gz -C /usr/local --strip-components=1 \
+  && rm -f /tmp/node.tar.gz \
+  && rm -rf /usr/local/include \
+  && node --version && npm --version
+
+ENV TZ=Asia/Shanghai
+RUN ln -sf /usr/share/zoneinfo/Asia/Shanghai /etc/localtime \
+  && echo "Asia/Shanghai" > /etc/timezone
+
+RUN userdel bun \
+  && groupadd -g 1000 openchamber \
+  && useradd -u 1000 -g 1000 -m -s /bin/bash openchamber \
+  && chown -R openchamber:openchamber /home/openchamber
+
+USER openchamber
+WORKDIR /home/openchamber
+
+ENV NPM_CONFIG_PREFIX=/home/openchamber/.npm-global
+ENV PATH=${NPM_CONFIG_PREFIX}/bin:${PATH}
+ENV WRANGLER_CACHE_DIR=/home/openchamber/.config/.wrangler/cache
+ENV NODE_ENV=production
+ENV LANG=C.UTF-8
+
+# 全局 CLI 全部 pin；版本变更才会使该层缓存失效
+RUN npm config set prefix /home/openchamber/.npm-global \
+  && mkdir -p /home/openchamber/.npm-global /home/openchamber/.local /home/openchamber/.config /home/openchamber/.ssh \
+  && npm install -g --cache /tmp/npm-cache \
+    @opencode/cli@${OPENCODE_VERSION} \
+    wrangler@${WRANGLER_VERSION} \
+    pnpm@${PNPM_VERSION} \
+    yarn@${YARN_VERSION} \
+    typescript@${TYPESCRIPT_VERSION} \
+  && find /home/openchamber/.npm-global/lib/node_modules/@opencode/cli/node_modules/@opencode \
+    -mindepth 1 -maxdepth 1 -type d ! -name "cli-linux-arm64" -exec rm -rf {} + \
+  && npm ls -g --depth=0 \
+  && rm -rf /tmp/npm-cache /home/openchamber/.npm

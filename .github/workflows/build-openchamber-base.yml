@@ -1,0 +1,75 @@
+name: build-openchamber-base
+
+on:
+  workflow_dispatch:
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE: ghcr.io/harveyjiang/openchamber-base
+
+concurrency:
+  group: build-openchamber-base
+  cancel-in-progress: true
+
+jobs:
+  build-base:
+    # GitHub 托管 arm64 runner，避免 QEMU 交叉编译工具链
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v5
+      - name: Load pinned versions
+        id: ver
+        run: |
+          set -a
+          . images/openchamber/versions.env
+          set +a
+          echo "node=$NODE_VERSION" >> "$GITHUB_OUTPUT"
+          echo "opencode=$OPENCODE_VERSION" >> "$GITHUB_OUTPUT"
+          echo "wrangler=$WRANGLER_VERSION" >> "$GITHUB_OUTPUT"
+          echo "pnpm=$PNPM_VERSION" >> "$GITHUB_OUTPUT"
+          echo "yarn=$YARN_VERSION" >> "$GITHUB_OUTPUT"
+          echo "typescript=$TYPESCRIPT_VERSION" >> "$GITHUB_OUTPUT"
+          echo "### Base toolchain pins" >> $GITHUB_STEP_SUMMARY
+          echo "- node `$NODE_VERSION`" >> $GITHUB_STEP_SUMMARY
+          echo "- @opencode/cli `$OPENCODE_VERSION`" >> $GITHUB_STEP_SUMMARY
+          echo "- wrangler `$WRANGLER_VERSION`" >> $GITHUB_STEP_SUMMARY
+          echo "- pnpm `$PNPM_VERSION` / yarn `$YARN_VERSION` / typescript `$TYPESCRIPT_VERSION`" >> $GITHUB_STEP_SUMMARY
+      - name: Login to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/setup-buildx-action@v4
+      - name: Get stamp
+        id: date
+        run: echo "stamp=$(TZ=Asia/Shanghai date +%Y%m%d-%H%M%S)" >> "$GITHUB_OUTPUT"
+      - name: Build and push base
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: ./images/openchamber/Dockerfile.base
+          platforms: linux/arm64
+          push: true
+          build-args: |
+            NODE_VERSION=${{ steps.ver.outputs.node }}
+            OPENCODE_VERSION=${{ steps.ver.outputs.opencode }}
+            WRANGLER_VERSION=${{ steps.ver.outputs.wrangler }}
+            PNPM_VERSION=${{ steps.ver.outputs.pnpm }}
+            YARN_VERSION=${{ steps.ver.outputs.yarn }}
+            TYPESCRIPT_VERSION=${{ steps.ver.outputs.typescript }}
+          cache-from: type=registry,ref=${{ env.IMAGE }}:cache
+          cache-to: type=registry,ref=${{ env.IMAGE }}:cache,mode=max
+          tags: |
+            ${{ env.IMAGE }}:latest
+            ${{ env.IMAGE }}:${{ github.sha }}
+            ${{ env.IMAGE }}:${{ steps.date.outputs.stamp }}
+      - name: Report image size
+        run: |
+          IMAGE="${{ env.IMAGE }}:${{ steps.date.outputs.stamp }}"
+          echo "### 📦 Base image size" >> $GITHUB_STEP_SUMMARY
+          docker buildx imagetools inspect "$IMAGE" 2>&1 | head -80 | tee -a $GITHUB_STEP_SUMMARY || true

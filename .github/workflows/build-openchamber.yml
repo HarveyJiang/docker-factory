@@ -1,7 +1,6 @@
 name: build-openchamber
 
 on:
-  # 用户要求：全部构建改为手动触发，不做自动/定时构建。
   workflow_dispatch:
     inputs:
       force:
@@ -9,14 +8,11 @@ on:
         required: false
         default: 'false'
         type: boolean
-      opencode_version:
-        description: 'opencode 版本（默认 latest 自动跟上游，填具体版本号可回滚，如 2.0.15）'
-        required: false
-        default: 'latest'
 
 env:
   REGISTRY: ghcr.io
   IMAGE: ghcr.io/harveyjiang/openchamber
+  BASE_IMAGE: ghcr.io/harveyjiang/openchamber-base:latest
   UPSTREAM_REPO: https://github.com/openchamber/openchamber.git
   UPSTREAM_BRANCH: main
 
@@ -26,7 +22,8 @@ concurrency:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    # 原生 arm64：App 不再 QEMU；builder 阶段仍用 BUILDPLATFORM 技巧时在 arm runner 上即为 arm64
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 120
     permissions:
       contents: write
@@ -43,35 +40,28 @@ jobs:
           elif [ -f LAST_BUILDS.json ] && [ "$(jq -r '.["openchamber"] // empty' LAST_BUILDS.json)" = "${{ steps.upstream.outputs.sha }}" ]; then echo "skip=true" >> "$GITHUB_OUTPUT"
           else echo "skip=false" >> "$GITHUB_OUTPUT"
           fi
-      - name: Resolve opencode version
-        id: opencode
+      - name: Ensure base image exists
         if: steps.check.outputs.skip == 'false'
         run: |
-          if [ -n "${{ inputs.opencode_version }}" ] && [ "${{ inputs.opencode_version }}" != "latest" ]; then
-            VER="${{ inputs.opencode_version }}"
-          else
-            VER="$(npm view @opencode/cli version)"
+          if ! docker buildx imagetools inspect "$BASE_IMAGE" >/dev/null 2>&1; then
+            echo "::error::$BASE_IMAGE 不存在。请先手动跑 build-openchamber-base.yml"
+            exit 1
           fi
-          echo "version=$VER" >> "$GITHUB_OUTPUT"
-          echo "📦 opencode@$VER" >> $GITHUB_STEP_SUMMARY
+          echo "base OK: $BASE_IMAGE"
       - name: Clone upstream and apply Dockerfile
         if: steps.check.outputs.skip == 'false'
         run: |
           git clone --depth 1 --branch $UPSTREAM_BRANCH $UPSTREAM_REPO src
-          # 钉死 check 步骤记录的 SHA，避免构建期间 main 漂移导致 LAST_BUILDS 记错
           git -C src fetch --depth 1 origin ${{ steps.upstream.outputs.sha }}
           git -C src checkout -q ${{ steps.upstream.outputs.sha }}
           cp images/openchamber/Dockerfile src/Dockerfile
-          # 构建期改上游源码的脚本（只保留 en + zh-CN 语言），Dockerfile 里 COPY 它
           cp images/openchamber/limit-i18n.mjs src/limit-i18n.mjs
           cp images/openchamber/patch-tsconfig.mjs src/patch-tsconfig.mjs
-          # 守卫：每个 workspace 的 package.json 必须被 Dockerfile manifests 阶段 COPY，
-          # 否则 bun install --frozen-lockfile 会因缺包失败（account-core 事故）
           for d in src/packages/*/; do
             name=$(basename "$d")
             [ -f "$d/package.json" ] || continue
             if ! grep -q "COPY packages/$name/package.json" images/openchamber/Dockerfile; then
-              echo "::error::packages/$name/package.json 未加入 Dockerfile manifests COPY（bun install 会失败）"
+              echo "::error::packages/$name/package.json 未加入 Dockerfile manifests COPY"
               exit 1
             fi
           done
@@ -83,54 +73,35 @@ jobs:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Set up QEMU and Buildx
-        if: steps.check.outputs.skip == 'false'
-        uses: docker/setup-qemu-action@v4
       - uses: docker/setup-buildx-action@v4
         if: steps.check.outputs.skip == 'false'
-      - name: Get current date
+      - name: Get stamp
         id: date
-        # 只精确到天时，同一天多次构建会互相覆盖同一个 tag，
-        # 无法分辨哪个是新的。加上时分秒，每次都唯一。
-        # 时间用北京时间（Asia/Shanghai）：20261014-230733，与服务器本地时间一致，便于对账。
-        run: |
-          echo "date=$(TZ=Asia/Shanghai date +%Y%m%d)" >> "$GITHUB_OUTPUT"
-          echo "stamp=$(TZ=Asia/Shanghai date +%Y%m%d-%H%M%S)" >> "$GITHUB_OUTPUT"
-      - name: Build and push
+        run: echo "stamp=$(TZ=Asia/Shanghai date +%Y%m%d-%H%M%S)" >> "$GITHUB_OUTPUT"
+      - name: Build and push app
         if: steps.check.outputs.skip == 'false'
         uses: docker/build-push-action@v7
         with:
           context: ./src
           file: ./src/Dockerfile
-          platforms: linux/arm64  # 仅 arm64：服务器为 aarch64
+          target: runtime
+          platforms: linux/arm64
           push: true
-          build-args: |
-            OPENCODE_VERSION=${{ steps.opencode.outputs.version }}
           cache-from: |
             type=registry,ref=${{ env.IMAGE }}:cache
             type=gha
           cache-to: |
-            type=registry,ref=${{ env.IMAGE }}:cache,mode=max
             type=gha,mode=max
-          # date 级 tag 同日多次构建会互相覆盖且无追溯价值，只保留 stamp
           tags: |
             ${{ env.IMAGE }}:latest
             ${{ env.IMAGE }}:main-${{ steps.upstream.outputs.sha }}
             ${{ env.IMAGE }}:${{ steps.date.outputs.stamp }}
-
-      - name: Report image size (human-readable)
+      - name: Report image size
         if: steps.check.outputs.skip == 'false'
         run: |
-          echo "### 📦 Image Size (human-readable)" >> $GITHUB_STEP_SUMMARY
-          echo "| Image | Size | Tag |" >> $GITHUB_STEP_SUMMARY
-          echo "|-------|------|-----|" >> $GITHUB_STEP_SUMMARY
-          # 只 pull 唯一的 stamp tag（latest 内容相同，date tag 已移除），少一次拉取
           IMAGE="${{ env.IMAGE }}:${{ steps.date.outputs.stamp }}"
-          docker pull "$IMAGE" --quiet || true
-          SIZE=$(docker images "$IMAGE" --format "{{.Size}}" | head -1)
-          echo "| \`$IMAGE\` | **${SIZE:-unknown}** |" >> $GITHUB_STEP_SUMMARY
-          echo "Image $IMAGE Size: ${SIZE:-unknown}"
-          docker buildx imagetools inspect "$IMAGE" 2>&1 | head -60 || true
+          echo "### 📦 App image size" >> $GITHUB_STEP_SUMMARY
+          docker buildx imagetools inspect "$IMAGE" 2>&1 | head -80 | tee -a $GITHUB_STEP_SUMMARY || true
       - name: Record last built SHA
         if: steps.check.outputs.skip == 'false'
         run: |

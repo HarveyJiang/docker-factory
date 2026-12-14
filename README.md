@@ -2,6 +2,7 @@
 
 > 统一镜像工厂：一仓库多镜像，Base+App 双层 + 双缓存，**全部手动触发构建**
 
+[![build-openchamber-base](https://github.com/HarveyJiang/docker-factory/actions/workflows/build-openchamber-base.yml/badge.svg)](https://github.com/HarveyJiang/docker-factory/actions/workflows/build-openchamber-base.yml)
 [![build-openchamber](https://github.com/HarveyJiang/docker-factory/actions/workflows/build-openchamber.yml/badge.svg)](https://github.com/HarveyJiang/docker-factory/actions/workflows/build-openchamber.yml)
 [![build-deepseek-harness-base](https://github.com/HarveyJiang/docker-factory/actions/workflows/build-deepseek-harness-base.yml/badge.svg)](https://github.com/HarveyJiang/docker-factory/actions/workflows/build-deepseek-harness-base.yml)
 [![build-deepseek-harness](https://github.com/HarveyJiang/docker-factory/actions/workflows/build-deepseek-harness.yml/badge.svg)](https://github.com/HarveyJiang/docker-factory/actions/workflows/build-deepseek-harness.yml)
@@ -15,7 +16,8 @@
 
 | 镜像 | GHCR | 上游 | 基础层 | 应用层 | 巡检 |
 |------|------|------|--------|--------|------|
-| **openchamber** | `ghcr.io/harveyjiang/openchamber:latest` | [openchamber/openchamber](https://github.com/openchamber/openchamber) `main` | `images/openchamber/Dockerfile`<br>单镜像多阶段：`oven/bun:1.4.5` + `openjdk-21/maven` + `python3/node24/gh/cloudflared` | `bun install` + `build:web`（vite + server 打包进 `packages/web/build`） | **仅手动触发** |
+| **openchamber-base** | `ghcr.io/harveyjiang/openchamber-base:latest` | - | `images/openchamber/Dockerfile.base`<br>`oven/bun:1.4.5` + JDK21/Maven/Python/Node24/gh + pinned opencode/wrangler/pnpm/yarn/tsc | - | **仅手动触发** |
+| **openchamber** | `ghcr.io/harveyjiang/openchamber:latest` | [openchamber/openchamber](https://github.com/openchamber/openchamber) `main` | `FROM openchamber-base` | `bun install` + `build:web`（account-core 由 build-server vendor） | **仅手动触发** |
 | **deepseek-harness-base** | `ghcr.io/harveyjiang/deepseek-harness-base:latest` | - | `images/deepseek-harness/Dockerfile.base`<br>`node:24-bookworm` + `pnpm@11.7.0` + `python3` | - | **仅手动触发** |
 | **deepseek-harness** | `ghcr.io/harveyjiang/deepseek-harness:latest` | [deepseek-ai/deepseek-harness](https://github.com/deepseek-ai/deepseek-harness) `master` | `FROM deepseek-harness-base` | `pnpm install` + `pnpm run build` | **仅手动触发** |
 | **codebuddy2api-base** | `ghcr.io/harveyjiang/codebuddy2api-base:latest` | - | `images/codebuddy2api/Dockerfile.base` `python:3.12-slim` + FastAPI 依赖层 | - | **仅手动触发** |

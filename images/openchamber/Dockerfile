@@ -1,14 +1,12 @@
 # syntax=docker/dockerfile:1.6
-# openchamber 单镜像多阶段构建
-# - deps/prod-deps/builder：用 oven/bun 装依赖并构建（builder 在 BUILDPLATFORM 上跑，避免 QEMU 重复编译）
-# - runtime：内联系统依赖（Java/Maven/Python/Node/gh）+ 只拷贝构建产物
+# OpenChamber 应用层：FROM openchamber-base，只装依赖与编译产物
+# 工具链升级走 images/openchamber/Dockerfile.base；本文件只跟上游代码。
 # bun 1.4.5 对齐上游 packageManager bun@1.4.5
 
-# ---------- 依赖安装 ----------
+# ---------- 依赖安装（构建用，仍基于 oven/bun） ----------
 FROM oven/bun:1.4.5 AS base
 WORKDIR /app
 
-# workspace 清单：deps 与 prod-deps 共用同一层，避免重复 COPY
 FROM base AS manifests
 WORKDIR /app
 COPY package.json bun.lock ./
@@ -25,96 +23,35 @@ FROM manifests AS deps
 WORKDIR /app
 RUN bun install --frozen-lockfile --ignore-scripts
 
-# Runtime production deps only. The full install pulls in devDependencies for
-# electron/vscode/mobile packages (electron-builder, vite, typescript, oxlint,
-# vsce-sign, ...) that are several hundred MB and never used at runtime.
-# Start fresh from manifests (no node_modules) so bun only installs production deps.
+# Runtime production deps only.
 FROM manifests AS prod-deps
 WORKDIR /app
-RUN bun install --frozen-lockfile --ignore-scripts --production \
-  && rm -rf \
-    node_modules/onnxruntime-node \
-    node_modules/onnxruntime-web \
-    node_modules/onnxruntime-common \
-    node_modules/onnx-proto \
-    node_modules/@xenova \
-    node_modules/sherpa-onnx-node \
-    node_modules/sherpa-onnx-linux-arm64 \
-    node_modules/@napi-rs/canvas-linux-arm64-musl \
-    node_modules/.bun/install/cache/onnxruntime-node@* \
-    node_modules/.bun/install/cache/onnxruntime-web@* \
-    node_modules/.bun/install/cache/onnxruntime-common@* \
-    node_modules/.bun/install/cache/onnx-proto@* \
-    node_modules/.bun/install/cache/@xenova+* \
-    node_modules/.bun/install/cache/sherpa-onnx-node@* \
-    node_modules/.bun/install/cache/sherpa-onnx-linux-arm64@* \
-    node_modules/.bun/install/cache/@napi-rs+canvas-linux-arm64-musl@* \
-    node_modules/.bun/@napi-rs+canvas-linux-arm64-musl@* \
-  # 只保留当前平台（linux-arm64）的原生二进制，其余平台都是死重
-  && rm -rf \
-    node_modules/.bun/7zip-bin@*/node_modules/7zip-bin/mac \
-    node_modules/.bun/7zip-bin@*/node_modules/7zip-bin/win \
-    node_modules/.bun/7zip-bin@*/node_modules/7zip-bin/linux/ia32 \
-    node_modules/.bun/7zip-bin@*/node_modules/7zip-bin/linux/x64 \
-    node_modules/.bun/7zip-bin@*/node_modules/7zip-bin/linux/arm \
-    node_modules/.bun/node-pty@*/node_modules/node-pty/prebuilds/win32-x64 \
-    node_modules/.bun/node-pty@*/node_modules/node-pty/prebuilds/win32-arm64 \
-    node_modules/.bun/node-pty@*/node_modules/node-pty/prebuilds/darwin-arm64 \
-    node_modules/.bun/node-pty@*/node_modules/node-pty/prebuilds/darwin-x64 \
-    node_modules/.bun/node-pty@*/node_modules/node-pty/prebuilds/linux-x64 \
-  # sql.js 的 debug wasm/js 生产运行用不到
-  && find node_modules/.bun/sql.js@* -name '*debug*' -delete 2>/dev/null || true
+RUN bun install --frozen-lockfile --ignore-scripts --production   && rm -rf     node_modules/onnxruntime-node     node_modules/onnxruntime-web     node_modules/onnxruntime-common     node_modules/onnx-proto     node_modules/@xenova     node_modules/sherpa-onnx-node     node_modules/sherpa-onnx-linux-arm64     node_modules/@napi-rs/canvas-linux-arm64-musl     node_modules/.bun/install/cache/onnxruntime-node@*     node_modules/.bun/install/cache/onnxruntime-web@*     node_modules/.bun/install/cache/onnxruntime-common@*     node_modules/.bun/install/cache/onnx-proto@*     node_modules/.bun/install/cache/@xenova+*     node_modules/.bun/install/cache/sherpa-onnx-node@*     node_modules/.bun/install/cache/sherpa-onnx-linux-arm64@*     node_modules/.bun/install/cache/@napi-rs+canvas-linux-arm64-musl@*     node_modules/.bun/@napi-rs+canvas-linux-arm64-musl@*   && rm -rf     node_modules/.bun/7zip-bin@*/node_modules/7zip-bin/mac     node_modules/.bun/7zip-bin@*/node_modules/7zip-bin/win     node_modules/.bun/7zip-bin@*/node_modules/7zip-bin/linux/ia32     node_modules/.bun/7zip-bin@*/node_modules/7zip-bin/linux/x64     node_modules/.bun/7zip-bin@*/node_modules/7zip-bin/linux/arm     node_modules/.bun/node-pty@*/node_modules/node-pty/prebuilds/win32-x64     node_modules/.bun/node-pty@*/node_modules/node-pty/prebuilds/win32-arm64     node_modules/.bun/node-pty@*/node_modules/node-pty/prebuilds/darwin-arm64     node_modules/.bun/node-pty@*/node_modules/node-pty/prebuilds/darwin-x64     node_modules/.bun/node-pty@*/node_modules/node-pty/prebuilds/linux-x64   && find node_modules/.bun/sql.js@* -name '*debug*' -delete 2>/dev/null || true
 
-# Builder: 只在本机架构(BUILDPLATFORM, GitHub runner 为 amd64)上构建一次。
-# vite/server 构建输出跨平台一致，无需在 arm64/qemu 上重复编译，省一半+构建时间。
-# (deps/prod-deps 的 node_modules 仍是目标平台各自安装)
+# Builder：在 BUILDPLATFORM 编译一次；vite/server 输出跨平台
 FROM --platform=$BUILDPLATFORM deps AS builder
 WORKDIR /app
-# 利用 BuildKit cache + 层缓存：web 未变更时直接命中缓存，变更时增量编译
 COPY . .
 
-# 只保留 en + zh-CN 两套界面语言（脚本见 images/openchamber/limit-i18n.mjs）。
-# 上游 store.ts 用 15 个动态 import 分别打包每种语言，vite 会为每种语言把 ~130 个
-# i18n 片段各切一遍（900KB 的 integrations-catalog 还会让 Babel 反复打印 deoptimise
-# 告警），构建时间与 dist 体积都随语言数线性放大。脚本把动态 import 收敛到 zh-CN，
-# LOCALES 只留 en/zh-CN（设置里的语言选择器随之只剩两项），其它语言回落到 en。
 COPY limit-i18n.mjs /tmp/limit-i18n.mjs
 RUN bun /tmp/limit-i18n.mjs
 
-# server 运行时 import @openchamber/sdk, 而 deps 安装用了 --ignore-scripts
-# 导致 root postinstall 未构建它, 需在此先构建出 dist 供 runtime 阶段拷贝
-# sdk 只保留运行时 JS，删掉类型声明
-# account-core 为上游 2026-12 新增 workspace；--ignore-scripts 跳过了 root postinstall 里的 build
-RUN bun run --cwd packages/sdk build \
-  && find packages/sdk/dist -name '*.d.ts' -delete
-RUN bun run --cwd packages/account-core build \
-  && find packages/account-core/dist -name '*.d.ts' -delete
-# build:web = build:server(tsc 编译 server+cli 到 packages/web/build) + vite(前端进 dist)
-# 上游 tsconfig.server.json 开了 declaration + sourceMap + inlineSources。
-# v2.10 起 declaration emit 会因 TS4023（RESOLVED_WORKTREE_START_COMMIT 无法命名）失败；
-# 工厂镜像运行时不需要 .d.ts/.map，构建前关闭 declaration/sourceMap。
+# sdk：--ignore-scripts 跳过了 root postinstall，需显式构建
+RUN bun run --cwd packages/sdk build   && find packages/sdk/dist -name '*.d.ts' -delete
+
+# account-core：不要在此单独 build。
+# packages/web/scripts/build-server.mjs 的 vendorAccountCore() 会编译并
+# vendor 进 packages/web/build/server/vendor/account-core，同时改写 import。
+# 重复 build + 再 COPY packages/account-core 是双份死重。
+
 COPY patch-tsconfig.mjs /tmp/patch-tsconfig.mjs
 RUN bun /tmp/patch-tsconfig.mjs
-RUN --mount=type=cache,target=/root/.cache \
-    --mount=type=cache,target=/app/node_modules/.cache \
-    --mount=type=cache,target=/app/packages/web/node_modules/.vite \
-    bun run build:web \
-  && find packages/web/build -name '*.d.ts' -delete \
-  && find packages/web/build -name '*.map' -delete
+RUN --mount=type=cache,target=/root/.cache     --mount=type=cache,target=/app/node_modules/.cache     --mount=type=cache,target=/app/packages/web/node_modules/.vite     bun run build:web   && find packages/web/build -name '*.d.ts' -delete   && find packages/web/build -name '*.map' -delete
 
-# ---------- 运行时 ----------
-
-# ---------- 运行时: slim (纯运行镜像，无 Java/Maven/Python 大体积工具链) ----------
-FROM oven/bun:1.4.5 AS runtime-slim
+# ---------- 运行时：FROM 工具链 base（开发环境） ----------
+FROM ghcr.io/harveyjiang/openchamber-base:latest AS runtime
 WORKDIR /home/openchamber
-
-RUN groupadd -g 1000 openchamber \
-  && useradd -u 1000 -g 1000 -m -s /bin/bash openchamber \
-  && chown -R openchamber:openchamber /home/openchamber
-
 USER openchamber
-ENV NODE_ENV=production
-ENV LANG=C.UTF-8
 
 COPY scripts/docker-entrypoint.sh /home/openchamber/openchamber-entrypoint.sh
 
@@ -126,73 +63,7 @@ COPY --from=builder /app/packages/web/build ./packages/web/build
 COPY --from=builder /app/packages/web/dist ./packages/web/dist
 COPY --from=builder /app/packages/sdk/package.json ./packages/sdk/package.json
 COPY --from=builder /app/packages/sdk/dist ./packages/sdk/dist
-COPY --from=builder /app/packages/account-core/package.json ./packages/account-core/package.json
-COPY --from=builder /app/packages/account-core/dist ./packages/account-core/dist
-
-EXPOSE 3000
-ENTRYPOINT ["sh", "/home/openchamber/openchamber-entrypoint.sh"]
-
-
-# ---------- 运行时: devtools (带完整开发栈：Java/Maven/Python/CLI) ----------
-FROM oven/bun:1.4.5 AS runtime
-WORKDIR /home/openchamber
-
-# 1. 系统包 + Java/Maven/Python（供容器内交互式开发）
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    curl wget git jq procps net-tools iputils-ping vim nano tzdata ca-certificates \
-    build-essential python3 python3-pip python3-dev \
-    openjdk-21-jdk-headless maven \
-    gh \
-  && rm -rf /var/lib/apt/lists/*
-
-# Fix timezone & default locale
-RUN ln -sf /usr/share/zoneinfo/Asia/Shanghai /etc/localtime \
-  && echo "Asia/Shanghai" > /etc/timezone
-
-RUN userdel bun \
-  && groupadd -g 1000 openchamber \
-  && useradd -u 1000 -g 1000 -m -s /bin/bash openchamber \
-  && chown -R openchamber:openchamber /home/openchamber
-
-USER openchamber
-
-ENV NPM_CONFIG_PREFIX=/home/openchamber/.npm-global
-ENV PATH=${NPM_CONFIG_PREFIX}/bin:${PATH}
-ENV WRANGLER_CACHE_DIR=/home/openchamber/.config/.wrangler/cache
-
-ARG OPENCODE_VERSION=latest
-ARG WRANGLER_VERSION=3.100.0
-ARG PNPM_VERSION=9.15.0
-ARG YARN_VERSION=1.22.22
-ARG TYPESCRIPT_VERSION=5.7.2
-
-RUN npm config set prefix /home/openchamber/.npm-global && mkdir -p /home/openchamber/.npm-global && \
-  mkdir -p /home/openchamber/.local /home/openchamber/.config /home/openchamber/.ssh && \
-  npm install -g --cache /tmp/npm-cache \
-    @opencode/cli@${OPENCODE_VERSION} \
-    wrangler@${WRANGLER_VERSION} \
-    pnpm@${PNPM_VERSION} \
-    yarn@${YARN_VERSION} \
-    typescript@${TYPESCRIPT_VERSION} && \
-  find /home/openchamber/.npm-global/lib/node_modules/@opencode/cli/node_modules/@opencode \
-    -mindepth 1 -maxdepth 1 -type d ! -name "cli-linux-arm64" -exec rm -rf {} + && \
-  rm -rf /tmp/npm-cache /home/openchamber/.npm
-
-ENV NODE_ENV=production
-ENV LANG=C.UTF-8
-
-COPY scripts/docker-entrypoint.sh /home/openchamber/openchamber-entrypoint.sh
-
-COPY --from=prod-deps /app/node_modules ./node_modules
-COPY --from=prod-deps /app/packages/web/node_modules ./packages/web/node_modules
-COPY --from=builder /app/package.json ./package.json
-COPY --from=builder /app/packages/web/package.json ./packages/web/package.json
-COPY --from=builder /app/packages/web/build ./packages/web/build
-COPY --from=builder /app/packages/web/dist ./packages/web/dist
-COPY --from=builder /app/packages/sdk/package.json ./packages/sdk/package.json
-COPY --from=builder /app/packages/sdk/dist ./packages/sdk/dist
-COPY --from=builder /app/packages/account-core/package.json ./packages/account-core/package.json
-COPY --from=builder /app/packages/account-core/dist ./packages/account-core/dist
+# account-core 已 vendor 进 packages/web/build/server/vendor/account-core，无需再 COPY
 
 EXPOSE 3000
 ENTRYPOINT ["sh", "/home/openchamber/openchamber-entrypoint.sh"]
