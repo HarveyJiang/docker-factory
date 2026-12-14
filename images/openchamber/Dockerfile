@@ -90,8 +90,10 @@ RUN bun run --cwd packages/sdk build \
 RUN bun run --cwd packages/account-core build \
   && find packages/account-core/dist -name '*.d.ts' -delete
 # build:web = build:server(tsc 编译 server+cli 到 packages/web/build) + vite(前端进 dist)
-# 上游 tsconfig.server.json 开了 declaration + sourceMap + inlineSources，
-# build/ 会带 .d.ts 与内嵌完整源码的 .map，运行时不需要，删掉显著减小体积
+# 上游 tsconfig.server.json 开了 declaration + sourceMap + inlineSources。
+# v2.10 起 declaration emit 会因 TS4023（RESOLVED_WORKTREE_START_COMMIT 无法命名）失败；
+# 工厂镜像运行时不需要 .d.ts/.map，构建前关闭 declaration/sourceMap。
+RUN node -e "const fs=require('fs');const p='packages/web/tsconfig.server.json';const j=JSON.parse(fs.readFileSync(p,'utf8'));j.compilerOptions=Object.assign({},j.compilerOptions,{declaration:false,sourceMap:false,inlineSources:false});fs.writeFileSync(p,JSON.stringify(j,null,2)+'\n');"
 RUN --mount=type=cache,target=/root/.cache \
     --mount=type=cache,target=/app/node_modules/.cache \
     --mount=type=cache,target=/app/packages/web/node_modules/.vite \
