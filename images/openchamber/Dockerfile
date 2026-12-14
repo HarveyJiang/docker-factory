@@ -103,66 +103,49 @@ RUN --mount=type=cache,target=/root/.cache \
   && find packages/web/build -name '*.map' -delete
 
 # ---------- 运行时 ----------
+
+# ---------- 运行时: slim (纯运行镜像，无 Java/Maven/Python 大体积工具链) ----------
+FROM oven/bun:1.4.5 AS runtime-slim
+WORKDIR /home/openchamber
+
+RUN groupadd -g 1000 openchamber \
+  && useradd -u 1000 -g 1000 -m -s /bin/bash openchamber \
+  && chown -R openchamber:openchamber /home/openchamber
+
+USER openchamber
+ENV NODE_ENV=production
+ENV LANG=C.UTF-8
+
+COPY scripts/docker-entrypoint.sh /home/openchamber/openchamber-entrypoint.sh
+
+COPY --from=prod-deps /app/node_modules ./node_modules
+COPY --from=prod-deps /app/packages/web/node_modules ./packages/web/node_modules
+COPY --from=builder /app/package.json ./package.json
+COPY --from=builder /app/packages/web/package.json ./packages/web/package.json
+COPY --from=builder /app/packages/web/build ./packages/web/build
+COPY --from=builder /app/packages/web/dist ./packages/web/dist
+COPY --from=builder /app/packages/sdk/package.json ./packages/sdk/package.json
+COPY --from=builder /app/packages/sdk/dist ./packages/sdk/dist
+COPY --from=builder /app/packages/account-core/package.json ./packages/account-core/package.json
+COPY --from=builder /app/packages/account-core/dist ./packages/account-core/dist
+
+EXPOSE 3000
+ENTRYPOINT ["sh", "/home/openchamber/openchamber-entrypoint.sh"]
+
+
+# ---------- 运行时: devtools (带完整开发栈：Java/Maven/Python/CLI) ----------
 FROM oven/bun:1.4.5 AS runtime
 WORKDIR /home/openchamber
 
 # 1. 系统包 + Java/Maven/Python（供容器内交互式开发）
-# trixie 已无 openjdk-17，使用 21 (兼容 17，且为当前 LTS)
-# openjdk-21-jdk-headless: 服务器无图形环境，砍 AWT/Swing 图形库，体积更小
 RUN apt-get update && apt-get install -y --no-install-recommends \
-  bash \
-  bzip2 \
-  build-essential \
-  ca-certificates \
-  curl \
-  git \
-  git-lfs \
-  jq \
-  less \
-  openssh-client \
-  pkg-config \
-  python3 \
-  python3-dev \
-  python3-pip \
-  python3-requests \
-  python3-venv \
-  libssl-dev \
-  tzdata \
-  unzip \
-  wget \
-  xz-utils \
-  zip \
-  zstd \
-  openjdk-21-jdk-headless \
-  maven \
-  && java -version && mvn -version \
-  && rm -rf /var/lib/apt/lists/* \
-  && apt-get clean \
-  && rm -rf /var/cache/apt/archives/*.deb \
-  && find /usr/share/locale -mindepth 1 -maxdepth 1 -type d ! -name 'en*' ! -name 'zh*' -exec rm -rf {} + \
-  && rm -rf /usr/share/doc/* /usr/share/man/* /usr/share/info/*
+    curl wget git jq procps net-tools iputils-ping vim nano tzdata ca-certificates \
+    build-essential python3 python3-pip python3-dev \
+    openjdk-21-jdk-headless maven \
+    gh \
+  && rm -rf /var/lib/apt/lists/*
 
-# 2. GitHub CLI
-RUN curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
-    | dd of=/usr/share/keyrings/githubcli-archive-keyring.gpg \
-  && chmod go+r /usr/share/keyrings/githubcli-archive-keyring.gpg \
-  && echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" > /etc/apt/sources.list.d/github-cli.list \
-  && apt-get update && apt-get install -y --no-install-recommends gh \
-  && rm -rf /var/lib/apt/lists/* \
-  && apt-get clean \
-  && rm -rf /var/cache/apt/archives/*.deb
-
-# 3. Node.js LTS (wrangler 需要 >=22，上游 engines 要求 >=24.14)
-RUN node_ver="v24.19.0" \
-  && node_arch="$(case "$(dpkg --print-architecture)" in amd64) echo x64;; arm64) echo arm64;; esac)" \
-  && curl -fsSL -o /tmp/node.tar.gz "https://nodejs.org/dist/${node_ver}/node-${node_ver}-linux-${node_arch}.tar.gz" \
-  && tar -xzf /tmp/node.tar.gz -C /usr/local --strip-components=1 \
-  && rm -f /tmp/node.tar.gz \
-  && rm -rf /usr/local/include \
-  && node --version && npm --version
-
-# 4. 时区 + 用户（替换基础镜像的 bun 用户，保留 UID 1000 以便挂载卷权限正确）
-ENV TZ=Asia/Shanghai
+# Fix timezone & default locale
 RUN ln -sf /usr/share/zoneinfo/Asia/Shanghai /etc/localtime \
   && echo "Asia/Shanghai" > /etc/timezone
 
@@ -177,43 +160,39 @@ ENV NPM_CONFIG_PREFIX=/home/openchamber/.npm-global
 ENV PATH=${NPM_CONFIG_PREFIX}/bin:${PATH}
 ENV WRANGLER_CACHE_DIR=/home/openchamber/.config/.wrangler/cache
 
-# opencode 跟随上游最新版：版本号由 CI 经 OPENCODE_VERSION 传进来，
-# 本地构建不传参时默认 latest。版本变化会自动使该层缓存失效重装，
-# 上游没发版则命中缓存，不浪费构建时间。
-# 仅保留当前平台（arm64）的二进制，删掉多余的 musl 平台包，省 ~200MB。
 ARG OPENCODE_VERSION=latest
+ARG WRANGLER_VERSION=3.100.0
+ARG PNPM_VERSION=9.15.0
+ARG YARN_VERSION=1.22.22
+ARG TYPESCRIPT_VERSION=5.7.2
+
 RUN npm config set prefix /home/openchamber/.npm-global && mkdir -p /home/openchamber/.npm-global && \
   mkdir -p /home/openchamber/.local /home/openchamber/.config /home/openchamber/.ssh && \
-  npm install -g --cache /tmp/npm-cache @opencode/cli@${OPENCODE_VERSION} wrangler pnpm yarn typescript && \
-  # 只保留与基础镜像 glibc 匹配的 arm64 二进制，删除 musl 等多余平台包
+  npm install -g --cache /tmp/npm-cache \
+    @opencode/cli@${OPENCODE_VERSION} \
+    wrangler@${WRANGLER_VERSION} \
+    pnpm@${PNPM_VERSION} \
+    yarn@${YARN_VERSION} \
+    typescript@${TYPESCRIPT_VERSION} && \
   find /home/openchamber/.npm-global/lib/node_modules/@opencode/cli/node_modules/@opencode \
     -mindepth 1 -maxdepth 1 -type d ! -name "cli-linux-arm64" -exec rm -rf {} + && \
-  npm ls -g @opencode/cli && \
   rm -rf /tmp/npm-cache /home/openchamber/.npm
 
 ENV NODE_ENV=production
-# 基础镜像默认 POSIX locale，内建终端里 bash readline 会把多字节字符按字节拆开，
-# 导致中文等输入/显示异常。统一 UTF-8。
 ENV LANG=C.UTF-8
 
 COPY scripts/docker-entrypoint.sh /home/openchamber/openchamber-entrypoint.sh
 
-# 运行产物：production node_modules + 构建输出
 COPY --from=prod-deps /app/node_modules ./node_modules
 COPY --from=prod-deps /app/packages/web/node_modules ./packages/web/node_modules
 COPY --from=builder /app/package.json ./package.json
 COPY --from=builder /app/packages/web/package.json ./packages/web/package.json
-# 2.8.0 起 server 与 cli 打包进 build/（main: ./build/server/index.js, bin: ./build/bin/cli.js），
-# 运行时入口为 packages/web/build/bin/cli.js，不再需要源码目录 bin/ server/
 COPY --from=builder /app/packages/web/build ./packages/web/build
 COPY --from=builder /app/packages/web/dist ./packages/web/dist
-# server 运行时依赖 @openchamber/sdk (main 指向 dist/index.js), 必须拷 dist
 COPY --from=builder /app/packages/sdk/package.json ./packages/sdk/package.json
 COPY --from=builder /app/packages/sdk/dist ./packages/sdk/dist
-# web/ui 运行时依赖 @openchamber/account-core (workspace:*)
 COPY --from=builder /app/packages/account-core/package.json ./packages/account-core/package.json
 COPY --from=builder /app/packages/account-core/dist ./packages/account-core/dist
 
 EXPOSE 3000
-
 ENTRYPOINT ["sh", "/home/openchamber/openchamber-entrypoint.sh"]
