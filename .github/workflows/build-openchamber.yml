@@ -8,11 +8,14 @@ on:
         required: false
         default: 'false'
         type: boolean
+      opencode_version:
+        description: 'opencode 版本（默认 latest 或 versions.env）'
+        required: false
+        default: 'latest'
 
 env:
   REGISTRY: ghcr.io
   IMAGE: ghcr.io/harveyjiang/openchamber
-  BASE_IMAGE: ghcr.io/harveyjiang/openchamber-base:latest
   UPSTREAM_REPO: https://github.com/openchamber/openchamber.git
   UPSTREAM_BRANCH: main
 
@@ -22,7 +25,6 @@ concurrency:
 
 jobs:
   build:
-    # 原生 arm64：App 不再 QEMU；builder 阶段仍用 BUILDPLATFORM 技巧时在 arm runner 上即为 arm64
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 120
     permissions:
@@ -40,14 +42,6 @@ jobs:
           elif [ -f LAST_BUILDS.json ] && [ "$(jq -r '.["openchamber"] // empty' LAST_BUILDS.json)" = "${{ steps.upstream.outputs.sha }}" ]; then echo "skip=true" >> "$GITHUB_OUTPUT"
           else echo "skip=false" >> "$GITHUB_OUTPUT"
           fi
-      - name: Ensure base image exists
-        if: steps.check.outputs.skip == 'false'
-        run: |
-          if ! docker buildx imagetools inspect "$BASE_IMAGE" >/dev/null 2>&1; then
-            echo "::error::$BASE_IMAGE 不存在。请先手动跑 build-openchamber-base.yml"
-            exit 1
-          fi
-          echo "base OK: $BASE_IMAGE"
       - name: Clone upstream and apply Dockerfile
         if: steps.check.outputs.skip == 'false'
         run: |
@@ -78,19 +72,19 @@ jobs:
       - name: Get stamp
         id: date
         run: echo "stamp=$(TZ=Asia/Shanghai date +%Y%m%d-%H%M%S)" >> "$GITHUB_OUTPUT"
-      - name: Build and push app
+      - name: Build and push
         if: steps.check.outputs.skip == 'false'
         uses: docker/build-push-action@v7
         with:
           context: ./src
           file: ./src/Dockerfile
-          target: runtime
           platforms: linux/arm64
           push: true
           cache-from: |
             type=registry,ref=${{ env.IMAGE }}:cache
             type=gha
           cache-to: |
+            type=registry,ref=${{ env.IMAGE }}:cache,mode=max
             type=gha,mode=max
           tags: |
             ${{ env.IMAGE }}:latest
@@ -100,7 +94,7 @@ jobs:
         if: steps.check.outputs.skip == 'false'
         run: |
           IMAGE="${{ env.IMAGE }}:${{ steps.date.outputs.stamp }}"
-          echo "### 📦 App image size" >> $GITHUB_STEP_SUMMARY
+          echo "### 📦 Image Size" >> $GITHUB_STEP_SUMMARY
           docker buildx imagetools inspect "$IMAGE" 2>&1 | head -80 | tee -a $GITHUB_STEP_SUMMARY || true
       - name: Record last built SHA
         if: steps.check.outputs.skip == 'false'
