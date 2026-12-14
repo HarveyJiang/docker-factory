@@ -93,7 +93,8 @@ RUN bun run --cwd packages/account-core build \
 # 上游 tsconfig.server.json 开了 declaration + sourceMap + inlineSources。
 # v2.10 起 declaration emit 会因 TS4023（RESOLVED_WORKTREE_START_COMMIT 无法命名）失败；
 # 工厂镜像运行时不需要 .d.ts/.map，构建前关闭 declaration/sourceMap。
-RUN node -e "const fs=require('fs');const p='packages/web/tsconfig.server.json';const j=JSON.parse(fs.readFileSync(p,'utf8'));j.compilerOptions=Object.assign({},j.compilerOptions,{declaration:false,sourceMap:false,inlineSources:false});fs.writeFileSync(p,JSON.stringify(j,null,2)+'\n');"
+COPY patch-tsconfig.mjs /tmp/patch-tsconfig.mjs
+RUN bun /tmp/patch-tsconfig.mjs
 RUN --mount=type=cache,target=/root/.cache \
     --mount=type=cache,target=/app/node_modules/.cache \
     --mount=type=cache,target=/app/packages/web/node_modules/.vite \
