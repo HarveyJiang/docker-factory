@@ -1,0 +1,26 @@
+# Orca 服务端 - docker compose 直接运行
+# 上游: https://github.com/stablyai/orca
+# 使用: 复制本文件和 .env.example（改名 .env）到任意目录，docker compose up -d
+# 升级: docker compose pull && docker compose up -d（会中断正在跑的终端）
+services:
+  orca-server:
+    image: ghcr.io/harveyjiang/orca:${ORCA_IMAGE_TAG:-latest}
+    container_name: orca-server
+    restart: unless-stopped
+    environment:
+      - ORCA_BIND_ADDRESS=0.0.0.0
+      # 客户端连接用的地址，走域名时填 wss://你的域名
+      - ORCA_PAIRING_ADDRESS=${ORCA_PAIRING_ADDRESS:-127.0.0.1}
+      - ORCA_PORT=6768
+      - TZ=Asia/Shanghai
+    ports:
+      - "127.0.0.1:6768:6768"
+    volumes:
+      - ./home:/home/orca        # 各 CLI 的登录信息
+      - ./data:/home/orca/.orca  # Orca 配对和数据
+      - ${WORKSPACES_DIR:-./workspaces}:/opt/data/workspaces
+    deploy:
+      resources:
+        limits:
+          cpus: '4'
+          memory: 8G

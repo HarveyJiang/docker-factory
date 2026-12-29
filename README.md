@@ -22,6 +22,7 @@
 | **codebuddy2api** | `ghcr.io/harveyjiang/codebuddy2api:latest` | [ShouZhuo0413/codebuddy2api](https://github.com/ShouZhuo0413/codebuddy2api) `main` | `FROM codebuddy2api-base` | `COPY core/ admin/`（纯 Python 无编译） | **仅手动触发** |
 | **workbuddy2api-panel** | `ghcr.io/harveyjiang/workbuddy2api-panel:latest` | [HarveyJiang/workbuddy2api-panel](https://github.com/HarveyJiang/workbuddy2api-panel) `main` | 上游自带多阶段 Dockerfile（`golang:1.23-alpine` → `alpine:3.20`），镜像侧不维护副本 | `go build` 4 个二进制（server/signin/login/credit） | **仅手动触发** |
 | **mind-python** | `ghcr.io/harveyjiang/mind-python:latest` | [HarveyJiang/mind-python](https://github.com/HarveyJiang/mind-python) `master` | `images/mind-python/Dockerfile` `python:3.13-slim` + `build-essential/nodejs` + `uv pip install -r requirements.txt` | `COPY .` + 多端口 uvicorn（3040/3050/8080 各 2 worker） | **仅手动触发** |
+| **orca** | `ghcr.io/harveyjiang/orca:latest` | [stablyai/orca](https://github.com/stablyai/orca) release | `images/orca/Dockerfile`<br>`node:24-trixie-slim` + Python3.13/uv + Java21/Maven + pnpm/gh + Playwright Chromium | Orca 服务端 + `opencode2` / `cursor-agent` / `codebuddy`，功能测试通过才推送 | **仅手动触发** |
 
 **缓存策略：** `Base` 用 `registry:cache`，`App` 用 `registry+gha` 双缓存。仅改基础包时 `App` 30s 内完成（`build:web` 命中）；`web` 未变更时增量 vite；上游无更新则 `skip`。
 
@@ -149,6 +150,16 @@ docker compose up -d
 
 **对应源码：** `HarveyJiang/workbuddy2api-panel:Dockerfile` + `docker-compose.yml`，Go 1.22.5 项目，端口 7863
 
+### Orca
+
+```bash
+cp images/orca/compose.yml ./compose.yml
+cp images/orca/.env.example ./.env   # 走域名时改 ORCA_PAIRING_ADDRESS
+docker compose up -d
+```
+
+构建：`gh workflow run build-orca.yml --repo HarveyJiang/docker-factory`，可加 `-f orca_version=v1.4.326` 指定版本。每次都装当时最新的系统包和 AI CLI，不走缓存。
+
 ### 工厂统一约定
 
 - 所有 `compose.yml` 使用 `ghcr.io/harveyjiang/<image>:latest`；升级需手动构建并改 tag
@@ -188,7 +199,8 @@ docker-factory/
 │   ├── build-codebuddy2api-base.yml
 │   ├── build-codebuddy2api.yml
 │   ├── build-workbuddy2api-panel.yml
-│   └── build-mind-python.yml
+│   ├── build-mind-python.yml
+│   └── build-orca.yml
 └── LAST_BUILDS.json          # {"openchamber":"<sha>","deepseek-harness":"<sha>","codebuddy2api":"<sha>","workbuddy2api-panel":"<sha>","mind-python":"<sha>"}
 ```
 

@@ -1,0 +1,81 @@
+name: build-orca
+
+on:
+  # 用户要求：全部构建改为手动触发，不做自动/定时构建。
+  workflow_dispatch:
+    inputs:
+      orca_version:
+        description: 'Orca 版本（latest 或 release tag，如 v1.4.326）'
+        required: false
+        default: 'latest'
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE: ghcr.io/harveyjiang/orca
+
+concurrency:
+  group: build-orca
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm  # 服务器为 aarch64，用原生 ARM 机器构建
+    timeout-minutes: 60
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@v5
+      - name: Resolve versions
+        id: ver
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT: ${{ inputs.orca_version }}
+        run: |
+          v="$INPUT"
+          if [ -z "$v" ] || [ "$v" = "latest" ]; then
+            v=$(gh api repos/stablyai/orca/releases/latest --jq .tag_name)
+          fi
+          [[ "$v" =~ ^v[0-9][0-9A-Za-z.-]*$ ]] || { echo "::error::无效的 Orca 版本: $v"; exit 1; }
+          echo "orca=$v" >> "$GITHUB_OUTPUT"
+          # 北京时间，与服务器本地时间一致，便于对账
+          echo "stamp=$(TZ=Asia/Shanghai date +%Y%m%d-%H%M%S)" >> "$GITHUB_OUTPUT"
+      # 不用构建缓存：AI CLI 和系统包都装当时的最新版，缓存会留住旧版本
+      - name: Build
+        env:
+          ORCA_VERSION: ${{ steps.ver.outputs.orca }}
+        run: docker build --pull --build-arg ORCA_VERSION="$ORCA_VERSION" -t "$IMAGE:test" images/orca
+      - name: Smoke test
+        run: bash images/orca/smoke-test.sh "$IMAGE:test"
+      - name: Login to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Push
+        env:
+          ORCA_VERSION: ${{ steps.ver.outputs.orca }}
+          STAMP: ${{ steps.ver.outputs.stamp }}
+        run: |
+          for tag in "$STAMP" "$ORCA_VERSION" latest; do
+            docker tag "$IMAGE:test" "$IMAGE:$tag"
+            docker push -q "$IMAGE:$tag"
+          done
+          {
+            echo "### 📦 Orca $ORCA_VERSION"
+            echo "| Tag | Size |"
+            echo "|-----|------|"
+            echo "| \`$IMAGE:$STAMP\` | **$(docker images "$IMAGE:$STAMP" --format '{{.Size}}')** |"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Record last built version
+        env:
+          ORCA_VERSION: ${{ steps.ver.outputs.orca }}
+        run: |
+          jq --arg v "$ORCA_VERSION" '.["orca"] = $v' LAST_BUILDS.json > /tmp/LAST_BUILDS.json && mv /tmp/LAST_BUILDS.json LAST_BUILDS.json
+          git config user.name "github-actions"
+          git config user.email "actions@github.com"
+          git add LAST_BUILDS.json
+          git commit -m "chore(orca): record last built $ORCA_VERSION" || true
+          git pull --rebase origin main || true
+          git push || echo "push race, next run will retry"
