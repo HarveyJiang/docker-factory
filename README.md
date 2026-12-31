@@ -160,6 +160,7 @@ docker compose up -d
 
 构建：`gh workflow run build-orca.yml --repo HarveyJiang/docker-factory`，可加 `-f orca_version=v1.4.326` 指定版本。每次都装当时最新的系统包和 AI CLI，不走缓存。
 如需通过 OpenRouter 聚合模型，在 `.env` 填 `OPENROUTER_API_KEY`（opencode 内置 OpenRouter provider，模型 ID 带 `openrouter/` 前缀）。
+如需使用自定义 API（如 OpenAI 兼容接口），在 `.env` 填 `CUSTOM_BASE_URL` 和 `CUSTOM_API_KEY`，并在 OpenCode 配置文件中通过 `{env:CUSTOM_BASE_URL}` 和 `{env:CUSTOM_API_KEY}` 引用。
 
 ### 工厂统一约定
 
