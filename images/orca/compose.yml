@@ -13,6 +13,8 @@ services:
       - ORCA_PAIRING_ADDRESS=${ORCA_PAIRING_ADDRESS:-127.0.0.1}
       - ORCA_PORT=6768
       - TZ=Asia/Shanghai
+      # OpenRouter API key（opencode 等通过 OpenRouter 聚合模型时使用）
+      - OPENROUTER_API_KEY=${OPENROUTER_API_KEY:-}
     ports:
       - "127.0.0.1:6768:6768"
     volumes:
